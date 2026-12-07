@@ -1,0 +1,84 @@
+---
+title: "Semantic Scholar"
+author: "Marc Campo"
+format: html
+editor: visual
+---
+
+## Introduction
+
+Semantic Scholar is a free research database that offers a 'research feed' for users. Researchers save papers that are related to their interests. The system uses a recommended system to decide which new articles to put in a specific users feed. Note that Semantic Scholar was created by the Allen Institute for AI and is currently not a commercial platform. As a result, however, its methods are better described and known.
+
+## Scenario Design Analysis
+
+| Design Question | User Perspective | Organizational Perspective |
+|------------------------|------------------------|------------------------|
+| **Who are the target users?** | Researchers and scholars. | The scientific and academic research community. |
+| **What are their key goals?** | Identify and read timely, relevant research in their areas of interest. | Facilitate scientific discovery, increase user engagement, and promote continued use of the platform. |
+| **How can the system help them accomplish their goals?** | Provide personalized recommendations that facilitate the efficient discovery of relevant publications. | Provide an effective, scalable recommender system that encourages researchers to return to the platform. |
+
+## Reverse Engineering
+
+Semantic scholar is way of taking the universe of academic papers across a wide range of topic areas and presenting them to researchers in easier to use and explore formats that present the most important or relevant results to the user. The site has several features include a literature search a recommendation feed. This paper focuses on the feed which behaves, in some ways, like commercial recommender systems with some obvious differences due to the nature of the content.
+
+For source content Semantic Scholar uses a pipeline that 'ingests' data from academic papers and their published PDFs from over 50 sources. The data are extracted from the PDFs or direclty from the sources and include a wide range of attributes include dates, publication, authors, tables, figures, references, etc. This is similar to other research databases.
+
+Where the system is different than traditional academic search engines, however, are the recommendations and the feed. Users initially upload papers of interest (at least 5 are recommended) into a folder. The system uses those paper to identify papers that might be of interest based on those initial papers. As those papers are presented, the user marks them as interested or not interested. Those attributes contribute to the recommender model.
+
+The model classifies papers in two ways: it learns what words and phrases tend to be in papers you like (TF-IDF) converting them to numeric data. Numeric representations of larger topics and concepts in the article are also created (SPECTER) to see the patterns in the papers you are interested in. This gives us keyword representations and then larger topic representations. Both sets of data are interpreted by a support vector machine (SVM) to classify the article as of interest or not of interest.
+
+The model then takes literature results from the past 60 days and gathers hundreds of potential matches. The potential matches are scored using the TF-IDF and SPECTER scoring and then the scores are combined. Article for the feed are then ranked and sorted with the highest scoring results presented to the user.
+
+```{mermaid}
+%%| label: fig-recommender
+%%| fig-cap: "Semantic Scholar Recommender System"
+%%| fig-align: center
+%%| echo: false
+
+flowchart TD
+    A["Papers rated by the user<br/>Relevant or Not Relevant"]
+
+    A --> B["TF-IDF<br/>Word-based predictors"]
+    A --> C["SPECTER<br/>Semantic predictors"]
+
+    B --> D["SVM 1<br/>Learns user preferences"]
+    C --> E["SVM 2<br/>Learns user preferences"]
+
+    D --> F["Score 1"]
+    E --> G["Score 2"]
+
+    F --> H["Average of the two scores"]
+    G --> H
+
+    H --> I["Ranked article recommendations"]
+
+    classDef input fill:#e9ecef,stroke:#64748b,color:#243746
+    classDef features fill:#dce9f5,stroke:#5187aa,color:#243746
+    classDef model fill:#f5f5f5,stroke:#64748b,color:#243746
+    classDef output fill:#dce9f5,stroke:#5187aa,color:#243746
+
+    class A input
+    class B,C features
+    class D,E,F,G,H model
+    class I output
+```
+
+## Conclusion
+
+The Semantic Scholar recommender system is an important way that researchers can manage the overwhelming volume of data in their research area. It goes beyond systems like the automatic feed from PubMed and importance based rankings of Google Scholar. These are the articles researchers may be most interested in rather than what has been cited the most (Scholar) or meets specific search criteria (PubMed).
+
+## Improvements
+
+The system shows the research other papers that are similar to the papers they are interested in. It can provide a very good picture of 'where the research is.' That is not the same question as 'where is the research going.' Research in my area (rehabilitation) is circular and many researchers are working on similar ideas. Determining where the research should be going is a different question.
+
+## Acknowledgments
+
+Chat GPT (OpenAI, GPT-6.2) was used to answer questions about recommender systems and SVMs and to format the figure.
+
+## References
+
+Cohan A, Feldman S, Beltagy I, Downey D, Weld D. SPECTER: Document-level Representation Learning using Citation-informed Transformers. In: Jurafsky D, Chai J, Schluter N, Tetreault J, eds. Proceedings of the 58th Annual Meeting of the Association for Computational Linguistics. Association for Computational Linguistics; 2020:2270-2282. doi:10.18653/v1/2020.acl-main.207
+
+Kinney R, Anastasiades C, Authur R, et al. The Semantic Scholar Open Data Platform. arXiv. Preprint posted online April 25, 2025:arXiv:2301.10140. doi:10.48550/arXiv.2301.10140
+
+Salton G, Buckley C. Term-weighting approaches in automatic text retrieval. Information Processing & Management. 1988;24(5):513-523. doi:10.1016/0306-4573(88)90021-0
