@@ -1,0 +1,420 @@
+---
+title: "Air Quality and Disease in New York State"
+author: "Marc Campo"
+date: "`r Sys.Date()`"
+output:
+  html_document: default
+  pdf_document: default
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+# PROJECT OVERVIEW
+
+The purpose of this project is to analyze the effect of air quality on the prevalence of specific diseases by US Census tract. The project will combine data from 3 sources: 
+
+- The CDC Places Data set - This is a publicly available tool maintained by the CDC that provides estimates of specific diseases by state, county, zip code, or census tract.
+
+- CDC Air Quality Data - Data for air quality is available for state, county, and census tract. Available estimates include the mean, yearly PM 2.5 and daily PM 2.5 counts.  
+
+- American Community Survey (ACS) - Census data will be used to pull in information on median age and income which may help to explain some of the outcomes further than air quality or may be confounding factors. Data are available through tidycensus which uses an API key.
+
+## Theoretical Model
+
+The project will examine 4 outcomes including:
+
+- Asthma
+- Coronary Heart Disease (CHD)
+- Arthritis
+- Depression
+
+The connections between AQ, Asthma, and CHD are well established in the literature.^1-2^ There is evidence linking AQ to Arthritis and Depression but the connection has not been studied to the same extent as Asthma and CHD.^3-4^
+
+The clinical model in all 4 conditions relates to the role of inflammation in disease etiology and the effect of AQ on systemic inflammation.
+
+## Load Packages
+
+```{r, message=F, warning=F, error=F}
+library(CDCPLACES)
+library(dplyr)
+library(tidyr)
+library(ggplot2)
+library(gridExtra)
+```
+
+## CDC Places Data - Disease Statistics by Zip Code
+
+CDC places is an publicly available data source from the CDC.^5^  It estimates the prevalence of several diseases using a regression approach.  Estimates are available by state, city, county, zip code and census tract.  I am using the census tract data because it is the smallest unit and it is easy to match to the other data sources. The CDC Places dataset has two methods of pulling data. It can be downloaded as CSV files or it can be accessed through the R CDCPLACES package using the get_places command which is what I used.
+
+```{r, include=F, echo=T}
+get_dictionary()
+morb <- get_places(
+  geography = "tract",
+  state= "NY",
+  measure = c("CHD", "ARTHRITIS", "CASTHMA", "DEPRESSION"),
+  release = "2024"
+)
+```
+
+```{r}
+head(morb, 3)
+```
+
+## Air Quality
+
+AQ data is also available from the CDC using their Socrata Open Data API.  I used server side filtering and aggregation prior to importation.^6^ The data pull was set to bring in only tracts from New York State in a specific year.  As an alternative, you can set up the data manually on the site and then download the limited dataset as well.  You can also download all of the data and then filter it using R if you prefer, but that results in a lot of data. The data I pulled was average PM2.5 pollution for census tracts in NYS.  
+
+Socrata is supported by a language similar to SQL.  
+
+- paste0(  - combines the strings in R
+- the URL - identifies the specific dataset (vkp8-vfmn.csv)
+- ?$select-ctfips, avg(ds_pm_pre)... - selects the PM2.5 and averages it by census tract  
+- "&where=...  - selects FIPS codes starting with 36 which represents NYS
+- &limit=10000.... - allows up to 100,000 rows to be returned.  
+
+The entire data set could be downloaded instead with filtering and aggregation in R.  
+
+```{r, message=F}
+library(readr)
+
+url <- paste0(
+  "https://data.cdc.gov/resource/vpk8-vfhm.csv",
+  "?$select=ctfips,avg(ds_pm_pred)%20as%20pm25_mean",
+   "&$where=starts_with(ctfips,'36')",
+  "&$group=ctfips",
+  "&$limit=100000"
+)
+
+aq <- read_csv(url)
+```
+
+## Pivot Wider
+
+The dataset from CDC places results in one row for each outcome. Most class examples we worked with required going from wide to long. Here, long to wide will make working with the AQ data easier. There will be 4 columns with rates for each disease and another column for AQ.
+
+```{r}
+morb_wide <- morb %>%
+  select(locationname, measureid, data_value) %>%
+  pivot_wider(
+    names_from = measureid,
+    values_from = data_value
+  )
+morb_wide$ASTHMA <- morb_wide$CASTHMA
+morb_wide <- morb_wide %>%
+  select(-"CASTHMA")
+```
+
+## Join the Datasets
+
+I am using inner join from dplyr which takes rows from both that have matching id numbers which in this case would be the GEOID - ctfips.  Inner join versus left join and right join have always been confusing for me.  
+
+```{r}
+morb_wide$ctfips <- as.numeric(morb_wide$locationname)
+aq$ctfips <- as.numeric(aq$ctfips)
+
+ data <- morb_wide %>%
+  inner_join(
+    aq,
+    by = c("ctfips")
+  )
+```
+
+## Chart Differences
+
+You can see from the charts that the relationship is somewhat negative for all outcomes. The higher the PM2.5 levels, the lower the disease prevalence. One reason is that AQ is a proxy for location and affluence in some cases. Some of the urban areas, with higher income levels, and better access to health care, may have higher PM2.5 levels but better outcomes.  Indoor AQ is also probably much more of a factor.  
+
+This may also be a case where one should consider the charts on a basic level before resorting to statistical models. If you look at each chart, there is variance in the outcome, and you can see that higher prevalence rates do not really show up in the areas with the lowest PM2.5 levels. In Asthma, we also see an inflection point towards the higher end of PM2.5 levels which may indicate that the highest levels increase the risk substantially, but not necessarily in a linear fashion.
+
+And finally, it should be noted that these are estimates only and not actual disease counts.
+
+```{r, message=F}
+library(patchwork)
+plot.f <- function(y) {
+  ggplot(data, aes(x = pm25_mean, y = .data[[y]])) +
+    geom_point(pch = 1, color = "steelblue") +
+    geom_smooth(method = "gam", se = TRUE, color = "red") +
+    labs(
+      x = "PM 2.5",
+      y = "Prevalence",
+      title = y
+    )
+}
+
+vars <- names(morb_wide)[2:5]
+
+plots <- lapply(vars, plot.f)
+names(plots) <- vars
+
+(plots$CHD + plots$ASTHMA) /
+(plots$DEPRESSION + plots$ARTHRITIS)
+```
+
+## Linear Regression
+
+We can use OLS regression to quantify the relationship between AQ and disease. In each case the coefficient is negative.
+
+```{r}
+lmod.f <- function(x) {
+  cat("\n\nOutcome:", x, "\n")
+  print(summary(lm(as.formula(paste(x, "~ pm25_mean")), data = data)))
+}
+
+
+univars <- lapply(c("CHD", "ASTHMA", "DEPRESSION", "ARTHRITIS"), lmod.f)
+```
+
+## Other Explanatory Variables
+
+If we think that AQ may be a proxy for locations that are associated with other explanatory variables, we can add data from the ACS to see if these tracts had higher median ages and income.
+
+We can use the Tidycensus package in R to pull in the data.^7^ The API key is saved to the environment.  I already had a key from previous graduate work where we used census data frequently.   
+
+```{r}
+
+library(tidycensus)
+
+readRenviron("~/.Renviron")
+
+income_age <- get_acs(
+  geography = "tract",
+  variables = c(
+    median_income = "B19013_001",
+    median_age = "B01002_001"
+  ),
+  state = "NY",
+  year = 2024,
+  survey = "acs5"
+)
+
+income_age <- income_age %>%
+  select(GEOID, variable, estimate) %>%
+  pivot_wider(
+    names_from = variable,
+    values_from = estimate
+  )
+
+
+head(income_age)
+
+```
+
+## Join ACS data to our AQ data frame
+
+I joined the ACS data with inner_join and then re scaled median income because the change per dollar increase income would be tiny.  The new variable is scaled so that the coefficient is change per every $1,000 increase in income.   
+
+```{r}
+income_age <- income_age %>%
+  mutate(GEOID = as.numeric(GEOID))
+
+
+data <- data %>%
+  inner_join(income_age, by = c("ctfips" = "GEOID"))
+head(data)
+
+# Need to re scale income so that coefficient is change per $1,000 not change per $1
+data <- data %>% 
+  mutate(
+  median_income = (median_income/1000)  
+  )
+
+```
+
+## Multiple Regression
+
+I ran new regression models but I am not including the output because it will be summarized in the comparison regression table below.    
+
+
+```{r, include=F}
+
+lmod.f2 <- function(x) {
+  cat("\n\nOutcome:", x, "\n")
+  print(summary(lm(as.formula(paste(x, "~ pm25_mean+median_age+median_income")), data = data)))
+}
+
+multivars <- lapply(c("CHD", "ASTHMA", "DEPRESSION", "ARTHRITIS"), lmod.f2)
+```
+
+## Compare the Results
+
+You can see that adding the additional variables explains more of the variance and reduces the coefficients for PM2.5 in most cases. However, the coefficients are still negative.
+
+Household air pollution is another important factor to consider. Regardless of air quality outside, indoor air quality can have a profound impact on health but it difficult to measure outside of very specific studies.
+
+One can also question the validity of adjusting for these factors when the estimates may incorporate them already.
+
+```{r, echo=TRUE, results='hide', message=FALSE, warning=FALSE}
+
+library(purrr)
+library(gt)
+
+results <- data.frame()
+
+for (i in seq_along(multivars)) {
+
+  u <- univars[[i]]
+  m <- multivars[[i]]
+
+  temp <- data.frame(
+    Outcome = as.character(m$terms[[2]]),
+    Predictor = c("PM 2.5", "Median Age", "Median Income", "R²"),
+    Univariate = c(
+      u$coefficients["pm25_mean", "Estimate"],
+      NA_real_,
+      NA_real_,
+      u$r.squared
+    ),
+    Adjusted = c(
+      m$coefficients["pm25_mean", "Estimate"],
+      m$coefficients["median_age", "Estimate"],
+      m$coefficients["median_income", "Estimate"],
+      m$r.squared
+    )
+  )
+
+  results <- rbind(results, temp)
+}
+
+reg_table <- results %>%
+  gt(groupname_col = "Outcome") %>%
+  fmt_number(
+    columns = c(Univariate, Adjusted),
+    decimals = 3
+  ) %>%
+  sub_missing(missing_text = "") %>%
+  cols_align(align = "left", columns = Predictor) %>%
+  cols_align(align = "center",
+             columns = c(Univariate, Adjusted)) %>%
+  tab_style(
+    style = cell_text(weight = "bold"),
+    locations = cells_row_groups()
+  ) %>%
+  tab_source_note(
+    source_note = md(
+      "All regression coefficients were statistically significant (*P* < .001)."
+    )
+  )
+gtsave(reg_table, "regression_table.png", zoom = 3)
+```
+
+```{r, echo=FALSE, results='asis'}
+print(reg_table)
+```
+
+## Make a More Horizontal Table for PowerPoint
+
+Using the existing table, without re-running the regression results, I made a more PowerPoint friendly, horizontal table.  
+
+```{r}
+library(gt)
+
+reg_table_wide <- results %>%
+  pivot_wider(
+    names_from = Outcome,
+    values_from = c(Univariate, Adjusted),
+    names_glue = "{Outcome}_{.value}",
+    names_vary = "slowest"
+  ) %>%
+  gt() %>%
+  tab_spanner(
+    label = "CHD",
+    columns = starts_with("CHD_")
+  ) %>%
+  tab_spanner(
+    label = "Asthma",
+    columns = starts_with("ASTHMA_")
+  ) %>%
+  tab_spanner(
+    label = "Depression",
+    columns = starts_with("DEPRESSION_")
+  ) %>%
+  tab_spanner(
+    label = "Arthritis",
+    columns = starts_with("ARTHRITIS_")
+  ) %>%
+  cols_label_with(
+    columns = ends_with("_Univariate"),
+    fn = function(x) "Univ."
+  ) %>%
+  cols_label_with(
+    columns = ends_with("_Adjusted"),
+    fn = function(x) "Adj."
+  ) %>%
+  fmt_number(
+    columns = -Predictor,
+    decimals = 3
+  ) %>%
+  sub_missing(missing_text = "") %>%
+  cols_align(
+    align = "left",
+    columns = Predictor
+  ) %>%
+  cols_align(
+    align = "center",
+    columns = -Predictor
+  ) %>%
+  tab_style(
+    style = cell_text(weight = "bold"),
+    locations = cells_column_spanners()
+  ) %>%
+ tab_options(
+  table.width = pct(100),
+  table.font.size = px(14),
+  data_row.padding = px(8),
+  column_labels.padding = px(5),
+  container.width = pct(100),
+  container.overflow.x = TRUE
+) %>%
+  tab_source_note(
+    source_note = md(
+      "All regression coefficients were statistically significant (*P* < .001)."
+    )
+  )
+
+# Display in R Markdown
+reg_table_wide
+
+# Export for PowerPoint
+gtsave(
+  reg_table_wide,
+  "regression_table_wide.png",
+  zoom = 3,
+  expand = 10
+)
+
+
+```
+
+# CONCLUSION
+
+This project did not find a positive association between AQ as measured by average PM2.5 levels and 4 diseases. Rather, a significant, negative relationship was found. Further research between AQ and morbidity is needed using actual reported cases rather than just estimates.
+
+
+## Limitations
+
+The CDC dataset is based on estimated prevalence rather than actual disease measures.  Since age and income are already considered in the estimates, the ability to adjust estimates by those factors is limited.
+
+There is a range AQ each year with daily variation and the mean does not account for the spikes we see in events like wildfire smoke that were common several years ago.  I did run the models again with days over recommended thresholds, however, and did not see much of a difference.  PM2.5 is one of only several pollutants to consider including PM10, nitrogen dioxide, sulfur dioxide, carbon monoxide, and ozone.  
+
+Household and occupational AQ results in much higher exposures in terms of duration and concentration.  It is estimated that people spend 90% of their time indoors.  And though there is some relationship between indoor AQ and outdoor AQ, indoor AQ has a much larger variance and concentrations of PM2.5 and other pollutants can routinely reach levels that are uncommon outside.  Indoor AQ is challenging to study, however, at population levels. 
+
+# ACKNOWLEDGMENTS
+
+Chat GPT (OpenAI.(GPT-6.2)) was used to work through the Socrata data pull, to format the regression tables, and troubleshoot coding errors.  
+
+# REFERENCES
+
+1.  de Bont J, Jaganathan S, Dahlquist M, Persson Å, Stafoggia M, Ljungman P. Ambient air pollution and cardiovascular diseases: An umbrella review of systematic reviews and meta-analyses. Journal of Internal Medicine. 2022;291(6):779-800. <doi:10.1111/joim.13467>
+
+2.  Orellano, P., Quaranta, N., Reynoso, J., Balbi, B., & Vasquez, J. (2017). Effect of outdoor air pollution on asthma exacerbations in children and adults: Systematic review and multilevel meta-analysis. PLOS ONE, 12(3), e0174050. <https://doi.org/10.1371/journal.pone.0174050>
+
+3.  Sun G, Hazlewood G, Bernatsky S, Kaplan GG, Eksteen B, Barnabe C. Association between Air Pollution and the Development of Rheumatic Disease: A Systematic Review. International Journal of Rheumatology. 2016;2016(1):5356307. <doi:10.1155/2016/5356307>
+
+4.  Fan SJ, Heinrich J, Bloom MS, et al. Ambient air pollution and depression: A systematic review with meta-analysis up to 2019. Science of The Total Environment. 2020;701:134721. <doi:10.1016/j.scitotenv.2019.134721>
+
+5.  CDC. PLACES: Local Data for Better Health. PLACES: Local Data for Better Health. February 3, 2025. Accessed November 24, 2026. <https://www.cdc.gov/places/index.html>
+
+6.  Daily Census Tract-Level PM2.5 Concentrations, 2021- 2022 \| Data \| Centers for Disease Control and Prevention. Accessed November 24, 2026. <https://data.cdc.gov/Environmental-Health-Toxicology/Daily-Census-Tract-Level-PM2-5-Concentrations-2021/vpk8-vfhm/about_data>
+
+7.  Walker K, Herman M. tidycensus: Load US Census Boundary and Attribute Data as 'tidyverse' and 'sf'-Ready Data Frames. R package version 2.0.0. <https://CRAN.R-project.org/package=tidycensus> cran.r-universe.dev
